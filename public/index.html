@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MangaLens · 漫画与 PDF 本地 OCR + CF AI 双栏翻译</title>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #171a23;
+      --surface-2: #1e222e;
+      --border: #2a2f3d;
+      --text: #eef1f7;
+      --text-muted: #939bb0;
+      --accent: #f38020;
+      --accent-soft: rgba(243, 128, 32, 0.16);
+      --highlight: #38bdf8;
+      --highlight-soft: rgba(56, 189, 248, 0.18);
+      --radius: 12px;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 14px 24px;
+      background: rgba(23, 26, 35, 0.9);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: 0.2px;
+    }
+    .brand-badge {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(243, 128, 32, 0.35);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    select, button {
+      font-family: inherit;
+      font-size: 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 7px 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    select:hover, button:hover:not(:disabled) {
+      border-color: #454d63;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .progress-wrap {
+      height: 3px;
+      background: transparent;
+      width: 100%;
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--highlight));
+      transition: width 0.25s ease;
+    }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 18px;
+      padding: 18px 24px 24px;
+      max-width: 1600px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    @media (max-width: 960px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-height: 540px;
+    }
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .panel-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .viewer-body {
+      flex: 1;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+      position: relative;
+    }
+    .drop-zone {
+      width: 100%;
+      height: 100%;
+      min-height: 440px;
+      border: 2px dashed var(--border);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      text-align: center;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 24px;
+      transition: all 0.2s ease;
+    }
+    .drop-zone.dragover, .drop-zone:hover {
+      border-color: var(--accent);
+      background: rgba(243, 128, 32, 0.04);
+      color: var(--text);
+    }
+    .drop-icon {
+      font-size: 36px;
+      line-height: 1;
+    }
+
+    .stage {
+      position: relative;
+      display: none;
+      max-width: 100%;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+      border-radius: 6px;
+      overflow: visible;
+    }
+    .stage canvas {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      border-radius: 6px;
+    }
+    .overlay-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .overlay-layer.hidden { display: none; }
+
+    .bbox {
+      position: absolute;
+      border: 1.5px solid rgba(243, 128, 32, 0.72);
+      background: transparent;
+      border-radius: 4px;
+      pointer-events: auto;
+      cursor: pointer;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .bbox:hover, .bbox.active {
+      border-color: var(--highlight);
+      box-shadow: 0 0 0 2px var(--highlight-soft);
+      z-index: 5;
+    }
+    .bbox-badge {
+      position: absolute;
+      top: -11px;
+      left: -6px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 999px;
+      line-height: 1.3;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+    }
+    .bbox:hover .bbox-badge, .bbox.active .bbox-badge {
+      background: var(--highlight);
+      color: #09111a;
+    }
+
+    .cards-list {
+      flex: 1;
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+      max-width: 280px;
+      line-height: 1.7;
+    }
+    .t-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      transition: border-color 0.15s, transform 0.15s;
+      cursor: pointer;
+    }
+    .t-card:hover, .t-card.active {
+      border-color: var(--highlight);
+      background: #222736;
+    }
+    .t-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+    .t-num {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .t-card.active .t-num {
+      background: var(--highlight-soft);
+      color: var(--highlight);
+    }
+    .t-translated {
+      font-size: 14.5px;
+      line-height: 1.6;
+      color: var(--text);
+      white-space: pre-wrap;
+    }
+    .t-original {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.5;
+      white-space: pre-wrap;
+    }
+
+    .status-bar {
+      padding: 8px 16px;
+      font-size: 12px;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .pdf-nav {
+      display: none;
+      align-items: center;
+      gap: 6px;
+    }
+    .pdf-nav.visible { display: flex; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>MangaLens</span>
+      <span class="brand-badge">本地 OCR · CF AI 双栏对照</span>
+    </div>
+    <div class="toolbar">
+      <select id="ocrLang" title="选择原文语言">
+        <option value="jpn_vert">日漫（竖排）</option>
+        <option value="jpn">日漫（横排）</option>
+        <option value="kor">韩漫</option>
+        <option value="eng">英文 / 美漫</option>
+      </select>
+      <select id="targetLang" title="选择目标语言">
+        <option value="简体中文">译为：简体中文</option>
+        <option value="繁體中文">译为：繁體中文</option>
+        <option value="English">译为：English</option>
+      </select>
+      <input type="file" id="fileInput" accept="image/*,application/pdf" hidden />
+      <button id="uploadBtn" class="primary">上传图片 / PDF</button>
+      <button id="retranslateBtn" disabled>重新检测翻译</button>
+    </div>
+  </header>
+
+  <div class="progress-wrap"><div class="progress-bar" id="progressBar"></div></div>
+
+  <main>
+    <section class="panel">
+      <div class="panel-header">
+        <span>原文视图（框线仅作定位，不遮挡原文）</span>
+        <div class="panel-header-actions">
+          <div class="pdf-nav" id="pdfNav">
+            <button id="prevPageBtn">上一页</button>
+            <span id="pageInfo">1 / 1</span>
+            <button id="nextPageBtn">下一页</button>
+          </div>
+          <button id="toggleBoxesBtn" disabled>隐藏框线</button>
+        </div>
+      </div>
+      <div class="viewer-body" id="viewerBody">
+        <div class="drop-zone" id="dropZone">
+          <div class="drop-icon">📄</div>
+          <div><strong>点击选择图片或 PDF</strong>，拖放文件到此处，或直接 <strong>Ctrl+V</strong> 粘贴截图</div>
+          <div style="font-size:12px;">OCR 在浏览器本地完成 · 仅将文字发往 Cloudflare Workers AI</div>
+        </div>
+        <div class="stage" id="stage">
+          <canvas id="pageCanvas"></canvas>
+          <div class="overlay-layer" id="overlayLayer"></div>
+        </div>
+      </div>
+      <div class="status-bar">
+        <span id="statusText">等待上传图片或 PDF...</span>
+        <span id="metaText"></span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <span>译文对照（点击或悬停卡片可联动高亮左侧原文）</span>
+        <div class="panel-header-actions">
+          <button id="exportBtn" disabled>导出译文 (.txt)</button>
+        </div>
+      </div>
+      <div class="cards-list" id="cardsList">
+        <div class="empty-state">
+          上传图片或 PDF 后，系统会自动框选文字区域并在右侧生成对应编号的译文，完全不覆盖原图内容。
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+    const fileInput = document.getElementById("fileInput");
+    const uploadBtn = document.getElementById("uploadBtn");
+    const retranslateBtn = document.getElementById("retranslateBtn");
+    const toggleBoxesBtn = document.getElementById("toggleBoxesBtn");
+    const exportBtn = document.getElementById("exportBtn");
+    const dropZone = document.getElementById("dropZone");
+    const stage = document.getElementById("stage");
+    const pageCanvas = document.getElementById("pageCanvas");
+    const overlayLayer = document.getElementById("overlayLayer");
+    const cardsList = document.getElementById("cardsList");
+    const statusText = document.getElementById("statusText");
+    const metaText = document.getElementById("metaText");
+    const progressBar = document.getElementById("progressBar");
+    const ocrLang = document.getElementById("ocrLang");
+    const targetLang = document.getElementById("targetLang");
+    const pdfNav = document.getElementById("pdfNav");
+    const prevPageBtn = document.getElementById("prevPageBtn");
+    const nextPageBtn = document.getElementById("nextPageBtn");
+    const pageInfo = document.getElementById("pageInfo");
+
+    let currentPdf = null;
+    let currentPage = 1;
+    let totalPages = 1;
+    let lastBlocks = [];
+
+    function setProgress(pct) {
+      progressBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    }
+
+    function setActiveIndex(idx) {
+      document.querySelectorAll(".bbox").forEach((el) => {
+        el.classList.toggle("active", Number(el.dataset.idx) === idx);
+      });
+      document.querySelectorAll(".t-card").forEach((el) => {
+        el.classList.toggle("active", Number(el.dataset.idx) === idx);
+      });
+    }
+
+    async function handleFile(file) {
+      if (!file) return;
+      if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
+        statusText.textContent = "正在解析 PDF...";
+        const buffer = await file.arrayBuffer();
+        currentPdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+        totalPages = currentPdf.numPages;
+        currentPage = 1;
+        pdfNav.classList.toggle("visible", totalPages > 1);
+        await renderPdfPage(currentPage);
+      } else if (file.type.startsWith("image/")) {
+        currentPdf = null;
+        pdfNav.classList.remove("visible");
+        await renderImageFile(file);
+      } else {
+        statusText.textContent = "不支持的文件格式，请上传图片或 PDF。";
+      }
+    }
+
+    async function renderImageFile(file) {
+      const img = new Image();
+      img.src = URL.createObjectURL(file);
+      await new Promise((res, rej) => {
+        img.onload = res;
+        img.onerror = rej;
+      });
+      pageCanvas.width = img.naturalWidth;
+      pageCanvas.height = img.naturalHeight;
+      pageCanvas.getContext("2d").drawImage(img, 0, 0);
+      showStage();
+      await runOcrAndTranslate();
+    }
+
+    async function renderPdfPage(pageNum) {
+      const page = await currentPdf.getPage(pageNum);
+      const scale = 2.0;
+      const viewport = page.getViewport({ scale });
+      pageCanvas.width = viewport.width;
+      pageCanvas.height = viewport.height;
+      await page.render({
+        canvasContext: pageCanvas.getContext("2d"),
+        viewport,
+      }).promise;
+      pageInfo.textContent = `${pageNum} / ${totalPages}`;
+      prevPageBtn.disabled = pageNum <= 1;
+      nextPageBtn.disabled = pageNum >= totalPages;
+      showStage();
+      await runOcrAndTranslate();
+    }
+
+    function showStage() {
+      dropZone.style.display = "none";
+      stage.style.display = "inline-block";
+      retranslateBtn.disabled = false;
+      toggleBoxesBtn.disabled = false;
+    }
+
+    async function runOcrAndTranslate() {
+      overlayLayer.innerHTML = "";
+      cardsList.innerHTML = `<div class="empty-state">正在浏览器本地执行 OCR 识字...</div>`;
+      exportBtn.disabled = true;
+      setProgress(15);
+      statusText.textContent = "正在加载本地 OCR 引擎并检测文字区域...";
+
+      try {
+        const worker = await Tesseract.createWorker(ocrLang.value, 1, {
+          logger: (m) => {
+            if (m.status === "recognizing text") {
+              setProgress(20 + Math.round(m.progress * 50));
+            }
+          },
+        });
+        const { data } = await worker.recognize(pageCanvas);
+        await worker.terminate();
+
+        const rawRegions = (data.paragraphs?.length ? data.paragraphs : data.lines) || [];
+        const blocks = rawRegions
+          .map((r) => ({
+            text: (r.text || "").replace(/\s+/g, " ").trim(),
+            bbox: r.bbox,
+          }))
+          .filter((b) => b.text.length >= 2 && b.bbox);
+
+        if (blocks.length === 0) {
+          setProgress(0);
+          statusText.textContent = "未检测到有效文字区域，可尝试切换横/竖排语言后重试。";
+          cardsList.innerHTML = `<div class="empty-state">未识别到有效文字。</div>`;
+          return;
+        }
+
+        setProgress(78);
+        statusText.textContent = `检测到 ${blocks.length} 处文本，正在调用 Cloudflare AI 翻译...`;
+
+        const res = await fetch("/api/translate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            blocks: blocks.map((b) => b.text),
+            targetLang: targetLang.value,
+          }),
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${res.status}（请确认已部署到 Cloudflare Pages 并绑定 AI）`);
+        }
+
+        const { translations = [] } = await res.json();
+        lastBlocks = blocks.map((b, i) => ({
+          idx: i + 1,
+          original: b.text,
+          translation: translations[i] || "",
+          bbox: b.bbox,
+        }));
+
+        renderOverlaysAndCards(lastBlocks);
+        setProgress(100);
+        setTimeout(() => setProgress(0), 600);
+        statusText.textContent = `翻译完成，共 ${lastBlocks.length} 处对照。`;
+        metaText.textContent = `${pageCanvas.width}×${pageCanvas.height}px`;
+        exportBtn.disabled = false;
+      } catch (err) {
+        setProgress(0);
+        statusText.textContent = `处理出错：${err.message}`;
+        cardsList.innerHTML = `<div class="empty-state">出错：${err.message}</div>`;
+      }
+    }
+
+    function renderOverlaysAndCards(items) {
+      overlayLayer.innerHTML = "";
+      cardsList.innerHTML = "";
+      const w = pageCanvas.width;
+      const h = pageCanvas.height;
+
+      items.forEach((item) => {
+        const box = document.createElement("div");
+        box.className = "bbox";
+        box.dataset.idx = item.idx;
+        box.style.left = `${(item.bbox.x0 / w) * 100}%`;
+        box.style.top = `${(item.bbox.y0 / h) * 100}%`;
+        box.style.width = `${((item.bbox.x1 - item.bbox.x0) / w) * 100}%`;
+        box.style.height = `${((item.bbox.y1 - item.bbox.y0) / h) * 100}%`;
+
+        const badge = document.createElement("span");
+        badge.className = "bbox-badge";
+        badge.textContent = `#${item.idx}`;
+        box.appendChild(badge);
+
+        box.addEventListener("mouseenter", () => setActiveIndex(item.idx));
+        box.addEventListener("click", () => {
+          setActiveIndex(item.idx);
+          const card = cardsList.querySelector(`.t-card[data-idx="${item.idx}"]`);
+          card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+        overlayLayer.appendChild(box);
+
+        const card = document.createElement("div");
+        card.className = "t-card";
+        card.dataset.idx = item.idx;
+        card.innerHTML = `
+          <div class="t-card-head">
+            <span class="t-num">#${item.idx}</span>
+          </div>
+          <div class="t-translated">${escapeHtml(item.translation || "（无译文）")}</div>
+          <div class="t-original">原文：${escapeHtml(item.original)}</div>
+        `;
+        card.addEventListener("mouseenter", () => setActiveIndex(item.idx));
+        card.addEventListener("click", () => {
+          setActiveIndex(item.idx);
+          box.scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+        cardsList.appendChild(card);
+      });
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[c]));
+    }
+
+    uploadBtn.addEventListener("click", () => fileInput.click());
+    dropZone.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", (e) => handleFile(e.target.files[0]));
+
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+    dropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      handleFile(e.dataTransfer.files[0]);
+    });
+
+    document.addEventListener("paste", (e) => {
+      const item = [...e.clipboardData.items].find((i) => i.type.startsWith("image/"));
+      if (item) handleFile(item.getAsFile());
+    });
+
+    retranslateBtn.addEventListener("click", runOcrAndTranslate);
+    toggleBoxesBtn.addEventListener("click", () => {
+      const hidden = overlayLayer.classList.toggle("hidden");
+      toggleBoxesBtn.textContent = hidden ? "显示框线" : "隐藏框线";
+    });
+    prevPageBtn.addEventListener("click", () => currentPage > 1 && renderPdfPage(--currentPage));
+    nextPageBtn.addEventListener("click", () => currentPage < totalPages && renderPdfPage(++currentPage));
+
+    exportBtn.addEventListener("click", () => {
+      const content = lastBlocks
+        .map((b) => `[#${b.idx}]\n原文：${b.original}\n译文：${b.translation}\n`)
+        .join("\n");
+      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "translation.txt";
+      a.click();
+    });
+  </script>
+</body>
+</html>
